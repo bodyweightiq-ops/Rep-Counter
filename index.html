@@ -1,0 +1,287 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>IRON MIND</title>
+<style>
+:root{color-scheme:dark;--bg:#0b0d0c;--card:#161a18;--line:#29302c;--text:#eef3ef;--mute:#93a098;--green:#5fd38d;--deep:#1f4a33}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:15px/1.45 system-ui,sans-serif}
+main{max-width:960px;margin:auto;padding:16px 14px calc(90px + env(safe-area-inset-bottom))}
+h1{font-size:1.5rem;letter-spacing:.06em;margin:0 0 12px}h2{font-size:1.1rem;margin:22px 0 10px}
+nav{position:fixed;inset:auto 0 0;display:flex;justify-content:center;background:var(--card);border-top:1px solid var(--line);padding-bottom:env(safe-area-inset-bottom);z-index:2}
+nav button{flex:1;max-width:140px;border:0;background:none;color:var(--mute);padding:14px 0;font-size:.7rem}
+nav button.on{color:var(--green);box-shadow:inset 0 2px var(--green)}
+@media(min-width:760px){nav{position:sticky;top:0;bottom:auto}nav button{font-size:.95rem}}
+.grid{display:grid;gap:10px;grid-template-columns:repeat(auto-fit,minmax(240px,1fr))}
+.card{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:14px;margin-bottom:10px}
+.grid .card{margin:0}
+.main{border-color:var(--deep);background:linear-gradient(150deg,#14251c,var(--card) 70%)}
+.num{font-size:2.3rem;font-weight:800;font-variant-numeric:tabular-nums}
+.row{display:flex;justify-content:space-between;align-items:center;gap:10px}
+.mute{color:var(--mute);font-size:.85rem}
+.bar{height:9px;background:var(--line);border-radius:9px;overflow:hidden;margin:7px 0}
+.bar i{display:block;height:100%;background:var(--green)}
+button,input,select{font:inherit;color:var(--text);background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:10px 12px;cursor:pointer}
+.primary{background:var(--green);color:#07130c;font-weight:700;border:0}
+:focus-visible{outline:2px solid var(--green)}
+label{display:block;margin-bottom:12px}label input,label select{width:100%;margin-top:4px}
+.badges{display:grid;gap:10px;grid-template-columns:repeat(auto-fill,minmax(100px,1fr))}
+.badge{text-align:center;font-size:.8rem}
+.art{width:84px;height:84px;display:block;margin:0 auto 4px}.locked .art{filter:grayscale(1);opacity:.35}.badges .card:not(.locked){border-color:var(--green)}
+.chart{display:flex;gap:4px;height:120px;margin-top:8px}
+.chart div{flex:1;display:flex;flex-direction:column;justify-content:flex-end;text-align:center;font-size:.65rem;color:var(--mute);min-width:0}
+.chart i{background:var(--green);border-radius:4px 4px 0 0}
+#toast{position:fixed;left:14px;right:14px;bottom:84px;max-width:460px;margin:auto;padding:13px;border-radius:12px;background:var(--green);color:#07130c;font-weight:700;text-align:center;z-index:3}
+#toast:empty{display:none}
+</style>
+</head>
+<body>
+<nav id="nav"></nav>
+<main id="app"></main>
+<div id="toast" role="status"></div>
+<script>
+'use strict';
+/* ---------- Daten ---------- */
+const KEY='ironmind-v1';
+const MAIN=['push','pull','med'];
+const ICON={push:'💪',pull:'🧗',med:'🧘'};
+const DEFAULTS=[['push','Push Ups','Wdh'],['pull','Pull Ups','Wdh'],['med','Meditation','Min'],['squat','Squats','Wdh'],['situp','Sit Ups','Wdh'],['plank','Plank','Min'],['dips','Dips','Wdh'],['run','Running','Min'],['dumb','Dumbbell Exercises','Wdh']].map(([id,name,unit])=>({id,name,unit}));
+let data={ex:DEFAULTS,log:[]},broken=false,view='Start',editId=null,armed=null,filter='',timer;
+
+const valid=d=>d&&Array.isArray(d.ex)&&Array.isArray(d.log)
+  &&d.ex.every(e=>/^\w+$/.test(e.id)&&typeof e.name==='string'&&['Wdh','Min'].includes(e.unit))
+  &&d.log.every(l=>/^\w+$/.test(l.id)&&Number.isInteger(l.sets||0))
+  &&d.log.every(l=>!l.w||/^\w+$/.test(l.w))
+  &&MAIN.every(id=>d.ex.some(e=>e.id===id))
+  &&d.log.every(l=>d.ex.some(e=>e.id===l.ex)&&/^\d{4}-\d\d-\d\d$/.test(l.date)&&l.amount>0);
+try{
+  const raw=localStorage.getItem(KEY);
+  if(raw){const d=JSON.parse(raw);if(!valid(d))throw new Error('ungültig');data=d}
+  else localStorage.setItem(KEY,JSON.stringify(data));
+}catch(e){broken=true}
+function save(){
+  if(broken)return;
+  try{localStorage.setItem(KEY,JSON.stringify(data))}catch(e){broken=true}
+}
+
+/* ---------- Berechnung ---------- */
+const $=s=>document.querySelector(s);
+const esc=s=>String(s).replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
+const num=n=>(Math.round(n*10)/10).toLocaleString('de-DE');
+const key=d=>[d.getFullYear(),d.getMonth()+1,d.getDate()].map(n=>String(n).padStart(2,'0')).join('-');
+const ago=n=>{const d=new Date();d.setDate(d.getDate()-n);return key(d)};
+const de=k=>k.split('-').reverse().join('.');
+const ex=id=>data.ex.find(e=>e.id===id);
+/* Einträge mit gleicher w-Kennung bilden ein Workout (alte Einträge: je eines) */
+const wid=l=>l.w||l.id;
+const sum=list=>list.reduce((a,l)=>a+l.amount,0);
+const sorted=()=>[...data.log].sort((a,b)=>a.date.localeCompare(b.date)||a.ts-b.ts);
+
+const ACH=[];
+const addAch=(cat,title,goals)=>goals.forEach(goal=>ACH.push({id:cat+goal,cat,title,goal}));
+/* Comic-Icons, gleiche Reihenfolge wie die Erfolge */
+const Y='fill="#ffd23f"',R='fill="#ff5a36"',B='fill="#4cc3ff"',G='fill="#5fd38d"',P='fill="#ff8fc8"',W='fill="#fff"',H='fill="#ffc29a"',N='fill="none"';
+const p=(c,d)=>`<path ${c} d="${d}"/>`,o=(c,x,y,r)=>`<circle ${c} cx="${x}" cy="${y}" r="${r}"/>`;
+const ART=[
+p(Y,'M50 22l8 19 20 2-15 14 5 21-18-11-18 11 5-21-15-14 20-2z'),
+p(H,'M28 40q1-9 9-8t9 6q1-9 8-8t8 8q9-8 12 4v18q-4 18-22 18T28 58z')+p(N,'M46 38v14M62 40v12M28 54h28'),
+p(Y,'M56 18L30 55h17l-6 28 30-42H54l10-23z'),
+p(R,'M52 18q4 16 18 28 8 30-20 34-28-3-21-32 4 8 10 9-4-22 13-39z')+p(Y,'M50 52q16 14 7 22-10 6-15-3-2-9 8-19z'),
+p(W,'M50 18q20 18 12 46H38q-8-28 12-46z')+o(B,50,42,7)+p(R,'M38 50L25 70h15zM62 50l13 20H60zM43 66l7 17 7-17z'),
+p(Y,'M24 72l-4-40 18 16 12-24 12 24 18-16-4 40z')+o(R,50,60,6),
+p(H,'M40 48l10-24q12-2 9 12l-2 10h17q7 5 0 11 4 7-3 10 2 9-8 10H40z')+p(B,'M25 46h15v33H25z'),
+p(W,'M36 45h28v10H36z')+p(R,'M22 33h14v34H22zM64 33h14v34H64z'),
+p(H,'M22 72q0-20 14-38l-2-12 14-4 7 16-9 8-2 14q14-12 27-2t2 22q-25 10-51-4z'),
+p(B,'M18 76l26-42 10 16 8-10 20 36z')+p(W,'M35 49l9-15 9 15-6-4-4 5-3-4z')+p(R,'M62 40V18l16 7-16 6'),
+p(W,'M48 52Q36 22 16 30l10 8-4 8 11 1 2 10 13-4zM52 52q12-30 32-22l-10 8 4 8-11 1-2 10-13-4z')+o(Y,50,58,9),
+p(G,'M26 74Q20 30 76 24q2 52-50 50z')+p(N,'M26 74q14-24 32-32'),
+p(P,'M50 28q16 20 0 44-16-24 0-44zM20 44q26 0 30 28-30 4-30-28zM80 44q-26 0-30 28 30 4 30-28z'),
+p(Y,'M58 20q-20 14-12 36t32 16q-12 14-32 8-22-9-20-33 5-25 32-27z'),
+o(Y,50,50,17)+p(N,'M50 18v8M50 74v8M18 50h8M74 50h8M28 28l6 6M66 66l6 6M72 28l-6 6M34 66l-6 6'),
+p(P,'M49 26q-10-8-17 2-12 1-10 14-9 8 1 17 0 13 14 11 6 9 12 2zM51 26q10-8 17 2 12 1 10 14 9 8-1 17 0 13-14 11-6 9-12 2z'),
+p(G,'M32 24q11-7 22 0t22 0v28q-11 7-22 0t-22 0z')+p(N,'M32 20v62'),
+p(R,'M20 38l18 3 8 13 13-4q5 10 21 12 7 10-3 15H20z')+p(N,'M20 67h62M48 53l6 7M57 51l6 7'),
+p(N,'M34 30H22q0 18 16 20M66 30h12q0 18-16 20')+p(Y,'M34 24h32v18q-2 18-16 18T34 42zM45 60h10v12H45zM35 72h30v9H35z'),
+p(B,'M34 28h32l16 18-32 34-32-34z')+p(N,'M18 46h64M34 28l6 18 10 34 10-34 6-18'),
+p(W,'M24 28h52v50H24z')+p(R,'M24 28h52v15H24z')+p(N,'M36 20v14M64 20v14M36 60l10 9 19-18'),
+p(B,'M28 18h16l12 28H42zM72 18H56L44 46h14z')+o(Y,50,61,20)+p(W,'M50 49l3 8h9l-7 6 3 9-8-5-8 5 3-9-7-6h9z'),
+p(G,'M50 18l28 10q0 40-28 54-28-14-28-54z')+p(Y,'M55 30L38 54h11l-4 18 19-27H52z'),
+o('fill="#b98cff"',50,50,22)+p(N,'M30 41q-20 13-12 20 12 7 42-5t22-22q-4-5-13-2')
+];
+const BURST=[...Array(24)].map((_,i)=>{const r=i%2?39:48,a=i*Math.PI/12;return (50+r*Math.cos(a)).toFixed(1)+','+(50+r*Math.sin(a)).toFixed(1)}).join(' ');
+const COLOR={push:'#ff8a3d',pull:'#3d8bff',med:'#8d5cf6',count:'#25a866',days:'#e8455f'};
+addAch('push','Push Ups',[10,100,500,1000,5000,10000]);
+addAch('pull','Pull Ups',[1,25,100,500,1000]);
+addAch('med','Minuten Meditation',[5,60,300,1000,5000]);
+addAch('count','Workouts',[1,10,100,500]);
+addAch('days','Trainingstage',[7,30,90,365]);
+ACH.forEach((a,i)=>a.art=`<svg class="art" viewBox="0 0 100 100" aria-hidden="true"><g stroke="#111" stroke-width="4" stroke-linejoin="round" stroke-linecap="round"><polygon fill="${COLOR[a.cat]}" points="${BURST}"/>${ART[i]}</g></svg>`);
+const achName=a=>a.goal===1?(a.cat==='pull'?'Erster Pull Up':'Erstes Workout'):num(a.goal)+' '+a.title;
+
+/* Spielt alle Einträge nach Datum ab: so gibt es jeden Erfolg nur einmal. */
+function compute(){
+  const v={push:0,pull:0,med:0,count:0,days:0},days=new Set(),seen=new Set(),got=new Map();
+  for(const l of sorted()){
+    if(MAIN.includes(l.ex))v[l.ex]+=l.amount;
+    days.add(l.date);seen.add(wid(l));v.count=seen.size;v.days=days.size;
+    ACH.forEach(a=>{if(!got.has(a.id)&&v[a.cat]>=a.goal-1e-9)got.set(a.id,l.date)});
+  }
+  let n=days.has(ago(0))?0:1,streak=0;
+  while(days.has(ago(n))){streak++;n++}
+  return{v,streak,got};
+}
+
+/* ---------- Bausteine ---------- */
+const bar=p=>`<div class="bar"><i style="width:${Math.min(100,p)}%"></i></div>`;
+const chart=(keys,fn)=>{
+  const vals=keys.map(fn),max=Math.max(1,...vals);
+  return `<div class="chart">${keys.map((k,i)=>`<div>${vals[i]?num(vals[i]):''}<i style="height:${vals[i]/max*75}%"></i>${+k.slice(8)}.</div>`).join('')}</div>`;
+};
+const badge=(a,s)=>{
+  const open=s.got.has(a.id),val=s.v[a.cat];
+  return `<div class="card badge ${open?'':'locked'}">${a.art}<b>${achName(a)}</b><div class="mute">${open?de(s.got.get(a.id)):num(Math.min(val,a.goal))+' / '+num(a.goal)}</div>${open?'':bar(val/a.goal*100)}</div>`;
+};
+const workouts=()=>{
+  const m=new Map();
+  for(const l of sorted()){if(!m.has(wid(l)))m.set(wid(l),[]);m.get(wid(l)).push(l)}
+  return [...m].reverse();
+};
+const card=([id,list],actions)=>`<div class="card"><div class="row"><b>${de(list[0].date)}</b><span class="mute">${list.length} Übung${list.length>1?'en':''}</span></div>${list.map(l=>`<div class="row"><span>${esc(ex(l.ex).name)}</span><span class="mute">${num(l.amount)} ${ex(l.ex).unit}${l.sets?', '+l.sets+' Sätze':''}</span></div>`).join('')}${actions?`<div style="margin-top:10px"><button data-do="edit" data-id="${id}">Ändern</button> <button data-do="del" data-id="${id}">${armed===id?'Sicher?':'Löschen'}</button></div>`:''}</div>`;
+const rowHtml=(l={})=>`<div class="card f-row"><label>Übung<select class="f-ex">${data.ex.filter(e=>!e.del||e.id===l.ex).map(e=>`<option value="${esc(e.id)}" ${e.id===(l.ex||'push')?'selected':''}>${esc(e.name)} (${e.unit})</option>`).join('')}</select></label><label>Wiederholungen oder Minuten (alle Sätze zusammen)<input class="f-amount" type="number" inputmode="decimal" min="0" step="any" value="${l.amount||''}"></label><label>Sätze (optional)<input class="f-sets" type="number" inputmode="numeric" min="1" value="${l.sets||''}"></label><button data-do="delRow">Übung entfernen</button></div>`;
+const empty=t=>`<p class="mute">${t}</p>`;
+
+/* ---------- Ansichten ---------- */
+const VIEWS={
+Start(s){
+  const monday=(new Date().getDay()+6)%7;
+  const week=[0,1,2,3,4,5,6].map(i=>ago(monday-i));
+  const news=[...s.got].reverse().slice(0,3).map(([id])=>badge(ACH.find(a=>a.id===id),s)).join('');
+  return `<h1>IRON MIND</h1>
+  <div class="grid">${MAIN.map(id=>{
+    const next=ACH.find(a=>a.cat===id&&!s.got.has(a.id));
+    return `<div class="card main">${ICON[id]} ${ex(id).name}<div class="num">${num(s.v[id])} <small class="mute">${ex(id).unit}</small></div>${bar(next?s.v[id]/next.goal*100:100)}<div class="mute">${next?'Nächstes Ziel: '+num(next.goal):'Alle Ziele erreicht'}</div></div>`;
+  }).join('')}</div>
+  <h2>Deine Konstanz</h2><div class="card row"><span>Trainingstage <b class="num">${s.v.days}</b></span><span>Streak 🔥 <b class="num">${s.streak}</b></span></div>
+  <h2>Diese Woche (Workouts)</h2><div class="card">${chart(week,k=>new Set(data.log.filter(l=>l.date===k).map(wid)).size)}</div>
+  <h2>Letzte Aktivitäten</h2>${workouts().slice(0,5).map(w=>card(w)).join('')||empty('Noch nichts da. Trage unter „+ Neu“ dein erstes Workout ein.')}
+  <h2>Neueste Erfolge</h2><div class="badges">${news}</div>${news?'':empty('Dein erstes Workout schaltet den ersten Erfolg frei.')}`;
+},
+'+ Neu'(){
+  const old=data.log.filter(l=>wid(l)===editId);
+  return `<h1>${old.length?'Workout ändern':'Workout eintragen'}</h1>
+  <div class="card"><label style="margin:0">Datum<input id="f-date" type="date" max="${ago(0)}" value="${old[0]?.date||ago(0)}"></label></div>
+  <div id="rows">${(old.length?old:[{}]).map(l=>rowHtml(l)).join('')}</div>
+  <button data-do="addRow">+ Weitere Übung</button> <button class="primary" data-do="save">Workout speichern</button> ${old.length?'<button data-do="cancel">Abbrechen</button>':''}`;
+},
+Verlauf(){
+  const list=workouts().filter(([,w])=>!filter||w.some(l=>l.ex===filter));
+  return `<h1>Verlauf</h1><label>Übung filtern<select id="filter"><option value="">Alle</option>${data.ex.map(e=>`<option value="${esc(e.id)}" ${e.id===filter?'selected':''}>${esc(e.name)}</option>`).join('')}</select></label>${list.map(w=>card(w,true)).join('')||empty('Keine Einträge.')}`;
+},
+Erfolge(s){
+  return `<h1>Erfolge ${s.got.size} / ${ACH.length}</h1>`+[['Push Ups',['push']],['Pull Ups',['pull']],['Meditation',['med']],['Allgemein',['count','days']]].map(([title,cats])=>`<h2>${title}</h2><div class="badges">${ACH.filter(a=>cats.includes(a.cat)).map(a=>badge(a,s)).join('')}</div>`).join('');
+},
+Statistik(){
+  const last=[...Array(14)].map((_,i)=>ago(13-i)),week=ago((new Date().getDay()+6)%7);
+  const block=e=>{
+    const list=data.log.filter(l=>l.ex===e.id);
+    if(!list.length&&(e.del||!MAIN.includes(e.id)))return '';
+    const day=k=>sum(list.filter(l=>l.date===k));
+    const rows=[['Gesamt',sum(list)],['Diese Woche',sum(list.filter(l=>l.date>=week))],['Bester Tag',Math.max(0,...list.map(l=>day(l.date)))],['Schnitt pro Eintrag',list.length?sum(list)/list.length:0],['Einträge',list.length],['Sätze',list.reduce((a,l)=>a+(l.sets||0),0)]];
+    return `<div class="card ${MAIN.includes(e.id)?'main':''}"><h2 style="margin-top:0">${esc(e.name)} (${e.unit})</h2>${rows.map(([a,b])=>`<div class="row"><span class="mute">${a}</span><b>${num(b)}</b></div>`).join('')}${MAIN.includes(e.id)?chart(last,day):''}</div>`;
+  };
+  return `<h1>Statistiken</h1><div class="grid">${data.ex.map(block).join('')}</div>`;
+},
+'Übungen'(){
+  return `<h1>Übungen verwalten</h1><div class="card"><label>Neue Übung<input id="n-name" maxlength="40" placeholder="z. B. Lunges"></label><label>Einheit<select id="n-unit"><option value="Wdh">Wiederholungen</option><option value="Min">Minuten</option></select></label><button class="primary" data-do="addEx">Übung hinzufügen</button></div>
+  ${data.ex.filter(e=>!e.del).map(e=>MAIN.includes(e.id)?`<div class="card main">${ICON[e.id]} ${e.name} <span class="mute">Hauptdisziplin</span></div>`:`<div class="card row"><input style="min-width:0;flex:1" id="r-${esc(e.id)}" value="${esc(e.name)}" maxlength="40" aria-label="Name"><button data-do="rename" data-id="${esc(e.id)}">Speichern</button><button data-do="delEx" data-id="${esc(e.id)}">${armed===e.id?'Sicher?':'Löschen'}</button></div>`).join('')}
+  <h2>Datensicherung</h2><div class="card"><button data-do="export">Sicherung herunterladen</button><label style="margin-top:12px">Sicherung laden (ersetzt alle Daten)<input id="import" type="file" accept=".json"></label></div>`;
+}
+};
+
+/* ---------- Aktionen ---------- */
+function render(){
+  $('#nav').innerHTML=Object.keys(VIEWS).map(n=>`<button class="${n===view?'on':''}" data-view="${n}">${n}</button>`).join('');
+  $('#app').innerHTML=(broken?'<div class="card">⚠️ Speichern nicht möglich. Bitte im normalen Browser öffnen. Vorhandene Daten werden nicht überschrieben.</div>':'')+VIEWS[view](compute());
+}
+function toast(text){
+  $('#toast').textContent=text;clearTimeout(timer);
+  timer=setTimeout(()=>$('#toast').textContent='',3500);
+}
+function go(name){view=name;armed=null;render();scrollTo(0,0)}
+const nameTaken=(name,id)=>data.ex.some(e=>!e.del&&e.id!==id&&e.name.toLowerCase()===name.toLowerCase());
+
+const ACTIONS={
+save(){
+  const date=$('#f-date').value;
+  if(!date||date>ago(0))return toast('Bitte ein Datum bis heute wählen.');
+  const rows=[...document.querySelectorAll('.f-row')].map(r=>({ex:r.querySelector('.f-ex').value,amount:Number(r.querySelector('.f-amount').value),sets:Number(r.querySelector('.f-sets').value)}));
+  for(const [i,r] of rows.entries()){
+    const at=rows.length>1?'Übung '+(i+1)+': ':'';
+    if(!(r.amount>0&&r.amount<=100000))return toast(at+'Bitte eine Menge größer als 0 eingeben.');
+    if(ex(r.ex).unit==='Wdh'&&!Number.isInteger(r.amount))return toast(at+'Wiederholungen bitte als ganze Zahl.');
+    if(!Number.isInteger(r.sets)||r.sets<0)return toast(at+'Sätze bitte als ganze Zahl.');
+  }
+  const before=compute(),old=data.log.filter(l=>wid(l)===editId);
+  const w=old.length?editId:'w'+Date.now(),ts=old[0]?.ts||Date.now();
+  data.log=data.log.filter(l=>wid(l)!==w).concat(rows.map((r,i)=>({id:w+'_'+i,w,ts:ts+i,date,...r})));
+  save();
+  const after=compute(),fresh=ACH.filter(a=>after.got.has(a.id)&&!before.got.has(a.id));
+  editId=null;go(old.length?'Verlauf':'Start');
+  toast(broken?'Achtung: nicht dauerhaft gespeichert!':(fresh.length?'Neuer Erfolg: '+fresh.map(achName).join(', ')+'. ':'')+'Gespeichert.');
+},
+addRow(){$('#rows').insertAdjacentHTML('beforeend',rowHtml())},
+delRow(id,button){
+  if(document.querySelectorAll('.f-row').length<2)return toast('Ein Workout braucht mindestens eine Übung.');
+  button.closest('.f-row').remove();
+},
+edit(id){editId=id;go('+ Neu')},
+cancel(){editId=null;go('Verlauf')},
+del(id){
+  if(armed!==id){armed=id;return render()}
+  data.log=data.log.filter(l=>wid(l)!==id);armed=null;save();render();
+},
+addEx(){
+  const name=$('#n-name').value.trim();
+  if(!name||nameTaken(name))return toast('Bitte einen neuen Namen eingeben.');
+  data.ex.push({id:'e'+Date.now(),name,unit:$('#n-unit').value});save();render();
+},
+rename(id){
+  const name=$('#r-'+CSS.escape(id)).value.trim();
+  if(!name||nameTaken(name,id))return toast('Name ist leer oder schon vergeben.');
+  ex(id).name=name;save();render();toast('Gespeichert.');
+},
+delEx(id){
+  if(armed!==id){armed=id;return render()}
+  if(data.log.some(l=>l.ex===id))ex(id).del=true;   /* Verlauf bleibt erhalten */
+  else data.ex=data.ex.filter(e=>e.id!==id);
+  armed=null;save();render();
+},
+export(){
+  const a=document.createElement('a');
+  a.href=URL.createObjectURL(new Blob([JSON.stringify(data)],{type:'application/json'}));
+  a.download='iron-mind-'+ago(0)+'.json';a.click();
+}
+};
+
+document.addEventListener('click',e=>{
+  const b=e.target.closest('button');if(!b)return;
+  if(b.dataset.view){editId=null;go(b.dataset.view)}
+  else ACTIONS[b.dataset.do]?.(b.dataset.id,b);
+});
+document.addEventListener('change',async e=>{
+  if(e.target.id==='filter'){filter=e.target.value;render()}
+  if(e.target.id==='import'){
+    try{
+      const d=JSON.parse(await e.target.files[0].text());
+      if(!valid(d))throw new Error('ungültig');
+      data=d;broken=false;save();go('Start');toast('Sicherung geladen.');
+    }catch(err){toast('Das ist keine gültige Sicherung.')}
+  }
+});
+document.addEventListener('visibilitychange',()=>{if(!document.hidden&&view==='Start')render()});
+render();
+</script>
+</body>
+</html>
